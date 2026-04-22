@@ -1,0 +1,54 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---- Helper functions ----
+    function isSignedIn()  { return request.auth != null; }
+    function isCMC()       { return isSignedIn() && request.auth.token.email.matches('.*@cmc\\.edu'); }
+    function isOwner(uid)  { return isSignedIn() && request.auth.uid == uid; }
+    function isDirector()  {
+      return isCMC() && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isDirector == true;
+    }
+    function isAdmin()     {
+      return isCMC() && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isAdmin == true;
+    }
+    function isStaff()     { return isDirector() || isAdmin(); }
+
+    // ---- Users ----
+    match /users/{uid} {
+      allow read:   if isCMC();
+      allow create: if isOwner(uid) && isCMC();
+      // Users can update only their own non-privileged fields
+      allow update: if isOwner(uid) && isCMC()
+        && !('isDirector' in request.resource.data.diff(resource.data).affectedKeys())
+        && !('isAdmin'    in request.resource.data.diff(resource.data).affectedKeys());
+      // Admins can update everything (to grant director status)
+      allow update: if isAdmin();
+    }
+
+    // ---- Events ----
+    match /events/{eventId} {
+      allow read:   if isCMC();
+      allow create, update, delete: if isStaff();
+
+      // ---- Registrations subcollection ----
+      match /registrations/{uid} {
+        allow read:   if isOwner(uid) || isStaff();
+        // All writes go through Cloud Functions (onCall), not direct client writes
+        allow write:  if false;
+      }
+    }
+
+    // ---- User registrations (flat collection for easy querying) ----
+    match /userRegistrations/{docId} {
+      allow read:   if isCMC() && resource.data.uid == request.auth.uid;
+      allow read:   if isStaff();
+      allow write:  if false; // Functions only
+    }
+
+    // ---- Cancel tokens (functions write, no client access) ----
+    match /cancelTokens/{token} {
+      allow read, write: if false;
+    }
+  }
+}
